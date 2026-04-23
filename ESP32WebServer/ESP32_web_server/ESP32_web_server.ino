@@ -1,13 +1,12 @@
-// Load Wi-Fi library
 #include <WiFi.h>
 #include <LiquidCrystal.h>
 #include <DHT.h>
+#include "wifi_credentials.h"
 
 #define DHT11_PIN  33 // ESP32 pin 
+#define WIFI_TIMEOUT 20000
 LiquidCrystal lcd(19, 23, 18, 17, 16, 15);
-// Replace with your network credentials
-const char* ssid = "INFINITUM8888";
-const char* password = "DYRJdgBwQc";
+
 
 IPAddress local_IP(192, 168, 1, 71); // Desired Static IP Address
 IPAddress subnet(255, 255, 255, 0);
@@ -36,6 +35,11 @@ const long timeoutTime = 2000;
 
 DHT dht11(DHT11_PIN, DHT11);
 
+void webServer(void* pvParameters);
+void readTempNHum(void* pvParameters);
+
+TaskHandle_t WebServerTaskHandle = NULL;
+TaskHandle_t readTempNHumTaskHandle = NULL;
 void setup() {
   Serial.begin(115200);
   // Initialize the output variables as outputs
@@ -47,10 +51,10 @@ void setup() {
 
   // Connect to Wi-Fi network with SSID and password
   Serial.print("Connecting to ");
-  Serial.println(ssid);
-  WiFi.begin(ssid, password);
+  Serial.println(kWifiSsid);
+  WiFi.begin(kWifiSsid, kWifiPassword);
   while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
+    delay(WIFI_TIMEOUT);
     Serial.print(".");
   }
   // Print local IP address and start web server
@@ -61,26 +65,50 @@ void setup() {
   server.begin();
   lcd.begin(16, 2);
   lcd.setCursor(0, 0);
-  //lcd.print("WiFi connected.");
-  //lcd.setCursor(1, 1);
   lcd.print(WiFi.localIP());
+
+  xTaskCreatePinnedToCore(
+    webServer,         // Task function
+    "webServer",       // Task name
+    10000,             // Stack size (bytes)
+    NULL,              // Parameters
+    1,                 // Priority
+    &WebServerTaskHandle,  // Task handle
+    1                  // Core 1
+  );
+
+  xTaskCreatePinnedToCore(
+    readTempNHum,         // Task function
+    "readTempNHum",       // Task name
+    10000,             // Stack size (bytes)
+    NULL,              // Parameters
+    1,                 // Priority
+    &readTempNHumTaskHandle,  // Task handle
+    0                  // Core 0
+  );
 }
 
-void loop(){
-  WiFiClient client = server.available();   // Listen for incoming clients
-  
-  
-  if (client) {                             // If a new client connects,
+void webServer(void* pvParameters) {
+  (void)pvParameters;
+  while (WiFi.status() == WL_CONNECTED) {
+    WiFiClient client = server.available();
+
+    if (!client) {
+      vTaskDelay(pdMS_TO_TICKS(10));
+      continue;
+    }
+
     currentTime = millis();
     previousTime = currentTime;
-    Serial.println("New Client.");          // print a message out in the serial port
-    String currentLine = "";                // make a String to hold incoming data from the client
-    while (client.connected() && currentTime - previousTime <= timeoutTime) {  // loop while the client's connected
+    Serial.println("New Client.");
+    String currentLine = "";
+
+    while (client.connected() && currentTime - previousTime <= timeoutTime) {
       currentTime = millis();
-      if (client.available()) {             // if there's bytes to read from the client,
-        char c = client.read();             // read a byte, then
-        Serial.write(c);                    // print it out the serial monitor
-        header  += c;
+      if (client.available()) {
+        char c = client.read();
+        Serial.write(c);
+        header += c;
         if (c == '\n') {                    // if the byte is a newline character
           // if the current line is blank, you got two newline characters in a row.
           // that's the end of the client HTTP request, so send a response:
@@ -151,31 +179,41 @@ void loop(){
           } else { // if you got a newline, then clear currentLine
             currentLine = "";
           }
-        } else if (c != '\r') {  // if you got anything else but a carriage return character,
-          currentLine += c;      // add it to the end of the currentLine
+        } else if (c != '\r') {
+          currentLine += c;
         }
+      } else {
+        vTaskDelay(pdMS_TO_TICKS(1));
       }
     }
-    // Clear the header variable
+
     header = "";
-    // Close the connection
     client.stop();
     Serial.println("Client disconnected.");
     Serial.println("");
   }
+}
 
-  float tempC = dht11.readTemperature();
-  float humidity = dht11.readHumidity();
-  if (isnan(tempC)) {
-    Serial.println(F("Failed to read from DHT sensor!"));
-    Serial.flush();
-  } else {
-    String vals = "" + String(tempC) + "C " + String(humidity) + "%";
-    Serial.print("Temperature: " + String(tempC) + "°C. Humidity: " + String(humidity) + "%\n" );
-    Serial.flush();
-  
-    lcd.setCursor(0, 1);
-    lcd.print(vals);
+void readTempNHum(void* pvParameters) {
+  (void)pvParameters;
+  while (true) {
+    float tempC = dht11.readTemperature();
+    float humidity = dht11.readHumidity();
+    if (isnan(tempC)) {
+      Serial.println(F("Failed to read from DHT sensor!"));
+      Serial.flush();
+    } else {
+      String vals = "" + String(tempC) + "C " + String(humidity) + "%";
+      Serial.print("Temperature: " + String(tempC) + "°C. Humidity: " + String(humidity) + "%\n" );
+      Serial.flush();
+
+      lcd.setCursor(0, 1);
+      lcd.print(vals);
+    }
+    vTaskDelay(pdMS_TO_TICKS(10000));
   }
-  delay(40000);
+}
+
+void loop() {
+  vTaskDelay(pdMS_TO_TICKS(100));
 }
